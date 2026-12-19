@@ -1,4 +1,5 @@
 """Offline lexical near-duplicate evaluation. Never silently deletes records."""
+from bisect import bisect_right
 import hashlib
 import json
 import re
@@ -45,19 +46,42 @@ def evaluate(pairs, *, width=3, threshold=.8):
 
 
 def cross_split_candidates(records, *, width=3, threshold=.8, max_records=2000):
-    """Bounded all-pairs diagnostic, explicitly unsuitable for large-scale use."""
+    """Exact bounded review. Dense overlaps may still require quadratic work."""
     if len(records) > max_records:
         raise ValueError('bounded near-duplicate review exceeded max_records')
     if len({r['id'] for r in records}) != len(records):
         raise ValueError('record IDs must be unique')
     if not 0 <= threshold <= 1:
         raise ValueError('invalid threshold')
+    if len(records) < 2 or all(r['split'] == records[0]['split'] for r in records):
+        return []
+    # Build a local posting list for each distinct shingle. Shared posting
+    # counts give the exact intersection cardinality without pairwise sets.
+    grams = [shingles(r['text'], width) for r in records]
+    postings = {}
+    for i, keys in enumerate(grams):
+        for key in keys:
+            postings.setdefault(key, []).append(i)
+
     result = []
     for i, left in enumerate(records):
-        for right in records[i+1:]:
+        shared = {}
+        for key in grams[i]:
+            positions = postings[key]
+            for pos in range(bisect_right(positions, i), len(positions)):
+                j = positions[pos]
+                if left['split'] != records[j]['split']:
+                    shared[j] = shared.get(j, 0) + 1
+
+        # Restore source order. At threshold zero disjoint pairs, including
+        # two empty documents, are also review candidates.
+        for j in sorted(shared) if threshold else range(i+1, len(records)):
+            right = records[j]
             if left['split'] == right['split']:
                 continue
-            score = similarity(left['text'], right['text'], width)
+            intersection = shared.get(j, 0)
+            union = len(grams[i]) + len(grams[j]) - intersection
+            score = intersection / union if union else 0.0
             if score >= threshold:
                 result.append({'left':left['id'], 'right':right['id'], 'score':score,
                                'action':'review_only', 'left_split':left['split'], 'right_split':right['split']})

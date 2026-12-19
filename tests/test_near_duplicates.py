@@ -27,3 +27,40 @@ def test_cross_split_diagnostic_never_mutates_source():
     assert cross_split_candidates(records)[0]['action']=='review_only'
     assert len(records)==2
     with pytest.raises(ValueError): cross_split_candidates(records,max_records=1)
+
+
+@pytest.mark.parametrize("width", [1, 3, 8])
+@pytest.mark.parametrize("threshold", [0., 1 / 3, 0.8, 1.0])
+def test_cross_split_matches_exhaustive_review(width, threshold):
+    import random
+
+    rng = random.Random(41)
+    words = ["hello", "Hello", "123", "Straße", "STRASSE", "🍀", "ok", "e\u0301", "é", "a_b"]
+    records = [
+        {"id": str(i), "split": rng.choice(["train", "val", "test"]),
+         "text": " ".join(rng.choices(words, k=rng.randrange(9)))}
+        for i in range(70)
+    ]
+    expected = []
+    for i, a in enumerate(records):
+        for b in records[i+1:]:
+            if a["split"] == b["split"]:
+                continue
+            score = similarity(a["text"], b["text"], width)
+            if score >= threshold:
+                expected.append({"left": a["id"], "right": b["id"], "score": score,
+                                 "action": "review_only", "left_split": a["split"],
+                                 "right_split": b["split"]})
+    assert cross_split_candidates(records, width=width, threshold=threshold) == expected
+
+
+def test_review_limits_and_duplicate_keys():
+    rows = [{"id": i, "split": i % 2, "text": f"common shared phrase {i}"} for i in range(2000)]
+    assert cross_split_candidates(rows, threshold=1.0) == []
+    with pytest.raises(ValueError, match="max_records"):
+        cross_split_candidates(rows + [rows[0]])
+    with pytest.raises(ValueError, match="unique"):
+        cross_split_candidates([rows[0], rows[0]])
+    with pytest.raises(ValueError, match="width"):
+        cross_split_candidates(rows, width=0)
+    assert cross_split_candidates(rows[::2], width=0) == []
